@@ -114,7 +114,9 @@ func (manager *Manager) UnregisterAgent(agentName string) error {
 	return nil
 }
 
-// DeliverBundle attempts to deliver a bundle to all registered agents
+// DeliverBundle attempts to deliver a bundle to all registered agents.
+// An agent which does not know the destination, or already has the bundle, must not
+// stop the others from being asked: agents are iterated in random (map) order.
 func (manager *Manager) DeliverBundle(bundleDescriptor *store.BundleDescriptor) {
 	manager.stateMutex.RLock()
 	defer manager.stateMutex.RUnlock()
@@ -125,13 +127,13 @@ func (manager *Manager) DeliverBundle(bundleDescriptor *store.BundleDescriptor) 
 			var noIDError NoSuchIDError
 			if errors.As(err, &noIDError) {
 				log.WithField("bundle", bundleDescriptor.ID().String()).Trace("Agent did not know destination ID")
-				return
+				continue
 			}
 
 			var alreadyDelivered AlreadyDeliveredError
 			if errors.As(err, &alreadyDelivered) {
 				log.WithField("bundle", bundleDescriptor.ID().String()).Trace("Bundle has already been delivered")
-				return
+				continue
 			}
 
 			log.WithFields(log.Fields{

@@ -296,3 +296,42 @@ func removeConstraints(t *rapid.T, bd *BundleDescriptor, constraints []Constrain
 		}
 	}
 }
+
+// Bundles must be found by their destination, also after the store has been restarted.
+func TestGetByDestination(t *testing.T) {
+	rapid.Check(t, func(rt *rapid.T) {
+		dir := initTest(t)
+
+		bundle := randomizedBundleGenerator.Draw(rt, "bundle")
+		bd, err := GetStoreSingleton().InsertBundle(bundle)
+		if err != nil {
+			rt.Fatal(err)
+		}
+		expired := bd.Expired()
+		destination := bundle.PrimaryBlock.Destination
+
+		check := func(stage string) {
+			found, err := GetStoreSingleton().GetByDestination(destination)
+			if err != nil {
+				rt.Fatal(err)
+			}
+			contains := false
+			for _, descriptor := range found {
+				if descriptor.ID() == bundle.ID() {
+					contains = true
+				}
+			}
+			if contains == expired {
+				rt.Fatalf("%s: bundle found by destination: %v, expired: %v", stage, contains, expired)
+			}
+		}
+
+		check("after insertion")
+
+		cleanupTest(t)
+		initialiseStore(t, dir)
+		defer cleanupTest(t)
+
+		check("after restart")
+	})
+}

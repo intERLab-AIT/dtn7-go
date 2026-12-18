@@ -99,6 +99,10 @@ func (bd *BundleDescriptor) SetMiscData(key string, value any) error {
 	bd.stateMutex.Lock()
 	defer bd.stateMutex.Unlock()
 
+	if bd.metadata.MiscellaneousData == nil {
+		// metadata loaded from disk comes back with a nil map if it was empty when stored
+		bd.metadata.MiscellaneousData = make(map[string]any)
+	}
 	bd.metadata.MiscellaneousData[key] = value
 	err := GetStoreSingleton().updateBundleMetadata(bd.metadata)
 	return err

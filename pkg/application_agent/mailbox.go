@@ -16,6 +16,30 @@ import (
 // Mailbox provides message storage/querying/delivery for application agents to use.
 // The Mailbox does not store the actual bundles so we don't have to keep all bundles in memory all the time.
 // The boolean values of the messages-map signify whether the bundle has already been retrieved
+// retrievedKey marks, in a bundle's miscellaneous data, that an application has retrieved the bundle
+// and removed it from its mailbox. The mark is persisted with the bundle's metadata, so such a bundle
+// is not handed to the application again: neither if it is received once more from another node,
+// nor when pending bundles are delivered to an endpoint that registers (again) after a restart.
+const retrievedKey = "application_agent.retrieved"
+
+func markRetrieved(bd *store.BundleDescriptor) {
+	if err := bd.SetMiscData(retrievedKey, true); err != nil {
+		log.WithFields(log.Fields{
+			"bid":   bd.ID(),
+			"error": err,
+		}).Debug("Could not mark bundle as retrieved")
+	}
+}
+
+func wasRetrieved(bd *store.BundleDescriptor) bool {
+	value, ok := bd.GetMiscData(retrievedKey)
+	if !ok {
+		return false
+	}
+	retrieved, _ := value.(bool)
+	return retrieved
+}
+
 type Mailbox struct {
 	rwMutex sync.RWMutex
 
@@ -41,6 +65,10 @@ func (mailbox *Mailbox) Deliver(bndl *store.BundleDescriptor) error {
 	defer mailbox.rwMutex.Unlock()
 
 	if _, ok := mailbox.messages[bid]; ok {
+		return NewAlreadyDeliveredError(bid)
+	}
+
+	if wasRetrieved(bndl) {
 		return NewAlreadyDeliveredError(bid)
 	}
 
@@ -107,6 +135,7 @@ func (mailbox *Mailbox) Get(bid bpv7.BundleID, remove bool) (*bpv7.Bundle, error
 
 	if remove {
 		delete(mailbox.messages, bid)
+		markRetrieved(bd)
 	} else {
 		mailbox.messages[bid] = true
 	}
@@ -141,6 +170,9 @@ func (mailbox *Mailbox) GetAll(remove bool) ([]*bpv7.Bundle, error) {
 
 		bndls = append(bndls, bndl)
 		mailbox.messages[bid] = true
+		if remove {
+			markRetrieved(bd)
+		}
 	}
 
 	if remove {
@@ -181,6 +213,9 @@ func (mailbox *Mailbox) GetNew(remove bool) ([]*bpv7.Bundle, error) {
 
 		bndls = append(bndls, bndl)
 		mailbox.messages[bid] = true
+		if remove {
+			markRetrieved(bd)
+		}
 	}
 
 	if remove {
@@ -194,6 +229,11 @@ func (mailbox *Mailbox) Delete(bid bpv7.BundleID) {
 	mailbox.rwMutex.Lock()
 	defer mailbox.rwMutex.Unlock()
 
+	if _, ok := mailbox.messages[bid]; ok {
+		if bd, err := store.GetStoreSingleton().GetBundleDescriptor(bid); err == nil {
+			markRetrieved(bd)
+		}
+	}
 	delete(mailbox.messages, bid)
 }
 

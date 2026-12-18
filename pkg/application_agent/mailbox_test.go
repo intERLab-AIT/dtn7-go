@@ -194,3 +194,56 @@ func testHelperCompareLists(tr *rapid.T, listA, listB []*bpv7.Bundle) {
 		}
 	}
 }
+
+// A bundle which an application has retrieved and removed must not be put into the mailbox again,
+// e.g. when it is received a second time or when pending bundles are delivered after a (re-)registration.
+func TestMailbox_RetrievedNotRedelivered(t *testing.T) {
+	rapid.Check(t, func(tr *rapid.T) {
+		mailbox := initMailboxTest(t)
+		defer cleanupMailboxTest(t)
+
+		removedByGet := testhelpers.RandomBundle.Draw(tr, "removedByGet")
+		removedByDelete := testhelpers.RandomBundle.Draw(tr, "removedByDelete")
+		onlyRead := testhelpers.RandomBundle.Draw(tr, "onlyRead")
+		if removedByGet.ID() == removedByDelete.ID() || removedByGet.ID() == onlyRead.ID() || removedByDelete.ID() == onlyRead.ID() {
+			tr.Skip("drew identical bundles")
+		}
+
+		descriptors := make(map[bpv7.BundleID]*store.BundleDescriptor)
+		for _, bndl := range []*bpv7.Bundle{removedByGet, removedByDelete, onlyRead} {
+			bdesc, err := store.GetStoreSingleton().InsertBundle(bndl)
+			if err != nil {
+				tr.Fatal(err)
+			}
+			descriptors[bndl.ID()] = bdesc
+			if err = mailbox.Deliver(bdesc); err != nil {
+				tr.Fatal(err)
+			}
+		}
+
+		if _, err := mailbox.Get(removedByGet.ID(), true); err != nil {
+			tr.Fatal(err)
+		}
+		mailbox.Delete(removedByDelete.ID())
+		if _, err := mailbox.Get(onlyRead.ID(), false); err != nil {
+			tr.Fatal(err)
+		}
+
+		// simulate a restart of the agent: the mailbox itself forgets everything
+		mailbox.Clear()
+
+		var alreadyDelivered AlreadyDeliveredError
+		for _, bndl := range []*bpv7.Bundle{removedByGet, removedByDelete} {
+			err := mailbox.Deliver(descriptors[bndl.ID()])
+			if !errors.As(err, &alreadyDelivered) {
+				tr.Fatalf("Retrieved bundle was delivered again, error: %v", err)
+			}
+		}
+		if err := mailbox.Deliver(descriptors[onlyRead.ID()]); err != nil {
+			tr.Fatalf("Bundle which was read but not removed was not delivered again: %v", err)
+		}
+		if list := mailbox.List(); len(list) != 1 || list[0] != onlyRead.ID() {
+			tr.Fatalf("Mailbox should hold only the unremoved bundle, holds %v", list)
+		}
+	})
+}

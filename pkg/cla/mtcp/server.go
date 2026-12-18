@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"sync"
 	"time"
 
 	log "github.com/sirupsen/logrus"
@@ -28,8 +29,9 @@ type MTCPServer struct {
 
 	receiveCallback func(*bpv7.Bundle)
 
-	stopSyn chan struct{}
-	stopAck chan struct{}
+	stopSyn   chan struct{}
+	stopAck   chan struct{}
+	closeOnce sync.Once
 }
 
 // NewMTCPServer creates a new MTCPServer for the given listen address. The
@@ -147,11 +149,15 @@ func (serv *MTCPServer) handleSender(conn net.Conn) {
 	}
 }
 
+// Close stops the server. It is safe to call more than once and from several goroutines:
+// the CLA manager holds an MTCPServer both as receiver and as listener and closes each on shutdown.
 func (serv *MTCPServer) Close() error {
 	if !serv.running {
 		return nil
 	}
-	close(serv.stopSyn)
+	serv.closeOnce.Do(func() {
+		close(serv.stopSyn)
+	})
 	<-serv.stopAck
 
 	return nil

@@ -221,19 +221,25 @@ func (bst *BundleStore) GetDispatchable() []*BundleDescriptor {
 	return bundles
 }
 
+// GetByDestination returns the BundleDescriptors of all stored bundles addressed to the given endpoint.
+// Deleted and expired bundles are left out.
 func (bst *BundleStore) GetByDestination(destination bpv7.EndpointID) ([]*BundleDescriptor, error) {
-	bundles := make([]BundleDescriptor, 0)
-	err := bst.metadataStore.Find(&bundles, badgerhold.Where("Destination").Eq(destination))
-	if err != nil {
-		return nil, err
+	bst.stateMutex.RLock()
+	defer bst.stateMutex.RUnlock()
+
+	bundles := make([]*BundleDescriptor, 0)
+	for _, bundle := range bst.bundles {
+		metadata, err := bundle.Metadata()
+		if err != nil {
+			// bundle has been deleted
+			continue
+		}
+		if metadata.Destination == destination && !bundle.Expired() {
+			bundles = append(bundles, bundle)
+		}
 	}
 
-	ptrs := make([]*BundleDescriptor, len(bundles))
-	for i := range bundles {
-		ptrs[i] = &bundles[i]
-	}
-
-	return ptrs, nil
+	return bundles, nil
 }
 
 func (bst *BundleStore) loadEntireBundle(filename string) (*bpv7.Bundle, error) {

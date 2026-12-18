@@ -59,6 +59,7 @@ package rest_agent
 import (
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"sync"
@@ -175,7 +176,9 @@ func (ra *RestAgent) handleRegister(w http.ResponseWriter, r *http.Request) {
 				"eid":   eid.String(),
 			}).Info("Delivering pending bundles to late-registered REST client")
 			for _, bundleDescriptor := range pendingBundles {
-				if deliverErr := ra.mailboxes.Deliver(bundleDescriptor); deliverErr != nil {
+				deliverErr := ra.mailboxes.Deliver(bundleDescriptor)
+				var alreadyDelivered application_agent.AlreadyDeliveredError
+				if deliverErr != nil && !errors.As(deliverErr, &alreadyDelivered) {
 					log.WithFields(log.Fields{
 						"bundle": bundleDescriptor.ID().String(),
 						"error":  deliverErr,

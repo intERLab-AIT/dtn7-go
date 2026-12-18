@@ -12,11 +12,15 @@ import (
 // BundleMetadata is metadata mirrored from a Bundle's primary-/extensionblocks that is used throughout the program.
 // We don't want to keep the entire bundle in memory, so we only keep this selected subset of data.
 type BundleMetadata struct {
-	ID                     bpv7.BundleID
-	Source                 bpv7.EndpointID
-	Destination            bpv7.EndpointID
-	ReportTo               bpv7.EndpointID
-	IsAdministrativeRecord bool
+	ID                       bpv7.BundleID
+	Source                   bpv7.EndpointID
+	Destination              bpv7.EndpointID
+	ReportTo                 bpv7.EndpointID
+	IsAdministrativeRecord   bool
+	AdministrativeRecordType bpv7.AdminRecordType
+	// MiscellaneousData is arbitrary additional data that components of dtnd want to associate with this bundle
+	// IMPORTANT: If you want to store custom datatypes, you need to register them with gob.Register
+	MiscellaneousData map[string]any
 
 	// Bundle's ID in string-form. Used as the database primary-key. Return-value of ID.String()
 	IDString string `badgerhold:"key"`
@@ -39,9 +43,10 @@ type BundleMetadata struct {
 // while the other fields contain data that doesn't make sense to persist.
 type BundleDescriptor struct {
 	// metadata is all data which should be preserved to the database
-	metadata   BundleMetadata
-	stateMutex sync.RWMutex
+	metadata BundleMetadata
 
+	// stateMutex serialises access to struct fields
+	stateMutex sync.RWMutex
 	// retentionConstraints as defined by RFC9171 Section 5, see constraints.go for possible values
 	retentionConstraints []Constraint
 	// should this bundle be retained, i.e. protected from deletion
@@ -79,6 +84,26 @@ func (bd *BundleDescriptor) Metadata() (BundleMetadata, error) {
 	return bd.metadata, nil
 }
 
+// GetMiscData retrieves value from bundle's miscellaneous data
+func (bd *BundleDescriptor) GetMiscData(key string) (any, bool) {
+	bd.stateMutex.RLock()
+	defer bd.stateMutex.RUnlock()
+
+	data, ok := bd.metadata.MiscellaneousData[key]
+	return data, ok
+}
+
+// SetMiscData adds key-value pair to bundle's miscellaneous data
+// IMPORTANT: If you want to store custom datatypes, you need to register them with gob.Register
+func (bd *BundleDescriptor) SetMiscData(key string, value any) error {
+	bd.stateMutex.Lock()
+	defer bd.stateMutex.Unlock()
+
+	bd.metadata.MiscellaneousData[key] = value
+	err := GetStoreSingleton().updateBundleMetadata(bd.metadata)
+	return err
+}
+
 // Load loads the entire bundle from disk
 // Since bundles can be rather arbitrarily large, this can be very expensive and should only be done when necessary.
 // If bundle has been deleted, returns BundleDeletedError
@@ -92,6 +117,20 @@ func (bd *BundleDescriptor) Load() (*bpv7.Bundle, error) {
 	}
 
 	return GetStoreSingleton().loadEntireBundle(bd.metadata.SerialisedFileName)
+}
+
+// LoadPartialBundle loads at most one of each of the blocks with the types in wantedBlocks
+// this may be useful when the full bundle is not needed and the specified blocks exist at most once
+// because it may not require the whole bundle to be loaded
+func (bd *BundleDescriptor) LoadPartialBundle(wantedBlocks ...bpv7.BlockType) (*bpv7.PartialBundle, error) {
+	bd.stateMutex.RLock()
+	defer bd.stateMutex.RUnlock()
+
+	if bd.deleted {
+		return nil, NewBundleDeletedError(bd.metadata.ID)
+	}
+
+	return GetStoreSingleton().loadPartialBundle(bd.metadata.SerialisedFileName, wantedBlocks)
 }
 
 // GetKnownHolders gets the list of EndpointIDs which we know to already have received the bundle.

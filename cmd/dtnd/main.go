@@ -90,8 +90,10 @@ func startDtnd(conf config) (startupErrors error) {
 	// Setup routing
 	var routingAlgorithm routing.Algorithm = nil
 	switch conf.Routing.Algorithm {
-	case routing.Epidemic:
+	case routing.AlgorithmEpidemic:
 		routingAlgorithm = routing.NewEpidemicRouting()
+	case routing.AlgorithmSprayAndWait:
+		routingAlgorithm = routing.NewSprayAndWait(conf.Routing.Spray.Copies, conf.Routing.Spray.Binary)
 	default:
 		err = NewStartupError(fmt.Sprintf("%v not valid routing algorithm", conf.Routing.Algorithm), nil)
 		startupErrors = errors.Join(startupErrors, err)
@@ -99,7 +101,7 @@ func startDtnd(conf config) (startupErrors error) {
 	routing.InitialiseAlgorithm(routingAlgorithm)
 
 	// Setup application agents
-	err = application_agent.InitialiseApplicationAgentManager(processing.ReceiveBundle)
+	err = application_agent.InitialiseApplicationAgentManager(processing.NewBundle)
 	if err != nil {
 		err = NewStartupError("Error initialising Application Agent Manager", err)
 		startupErrors = errors.Join(startupErrors, err)
@@ -237,6 +239,8 @@ func stopDtnd() {
 	discovery.ShutdownDiscoveryManager()
 	cla.ShutdownCLAManager()
 	application_agent.ShutdownAAManager()
+	routing.ShutdownAlgorithm()
+	id_keeper.ShutdownIdKeeper()
 	err := store.ShutdownStore()
 	if err != nil {
 		log.WithField("error", err).Error("Error shutting down store")

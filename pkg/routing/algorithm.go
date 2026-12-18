@@ -22,13 +22,16 @@ import (
 type AlgorithmEnum uint32
 
 const (
-	Epidemic AlgorithmEnum = 1
+	AlgorithmEpidemic     AlgorithmEnum = 1
+	AlgorithmSprayAndWait AlgorithmEnum = 2
 )
 
 func AlgorithmEnumFromString(name string) (AlgorithmEnum, error) {
 	switch name = strings.ToLower(name); name {
 	case "epidemic":
-		return Epidemic, nil
+		return AlgorithmEpidemic, nil
+	case "spray&wait":
+		return AlgorithmSprayAndWait, nil
 	default:
 		return 0, fmt.Errorf("%s is not a valid algorithm name", name)
 	}
@@ -36,14 +39,37 @@ func AlgorithmEnumFromString(name string) (AlgorithmEnum, error) {
 
 // Algorithm is an interface to specify routing algorithms for delay-tolerant networks.
 type Algorithm interface {
-	// NotifyNewBundle notifies this Algorithm about new bundles. They
-	// might be generated at this node or received from a peer. Whether an
-	// algorithm acts on this information or ignores it, is an implementation matter.
-	NotifyNewBundle(descriptor *store.BundleDescriptor)
+	// NotifyNewBundle notifies an Algorithm about new bundles.
+	// Called when a new bundle was created on this node
+	// Whether an algorithm acts on this information or ignores it, is an implementation matter.
+	NotifyNewBundle(descriptor *store.BundleDescriptor, bundle *bpv7.Bundle)
+
+	// NotifyReceivedBundle notifies an Algorithm about a bundle received from another node
+	// Whether an algorithm acts on this information or ignores it, is an implementation matter.
+	NotifyReceivedBundle(descriptor *store.BundleDescriptor, bundle *bpv7.Bundle)
+
+	// NotifyReceivedAdministrativeRecord notifies the algorithm about a bundle that contains an administrative record
+	// Whether an algorithm acts on this information or ignores it, is an implementation matter.
+	// The return value "retain" tells the processing pipeline whether the bundle should be saved to disk, or dropped after processing
+	NotifyReceivedAdministrativeRecord(bundle *bpv7.Bundle) (retain bool)
 
 	// SelectPeersForForwarding returns an array of ConvergenceSender for a requested bundle.
-	// The CLA selection is based on the algorithm's design.
-	SelectPeersForForwarding(descriptor *store.BundleDescriptor) (peers []cla.ConvergenceSender)
+	// dtnd will attempt to forward the bundle to all the selected peers.
+	// The peers passed in are already filtered: they only contain nodes which are not known to
+	// already hold the bundle. Implementations must not assume they need to filter known holders themselves.
+	SelectPeersForForwarding(descriptor *store.BundleDescriptor, peers []cla.ConvergenceSender) []cla.ConvergenceSender
+
+	// ModifyHeaders is called by the processing pipeline after SelectPeersForForwarding.
+	// It is called once for every peer that was selected (which is passed in the "peer" argument).
+	// The "headers" argument is a pointer to a copy of the bundle's primary and extension-blocks.
+	// Once this function returns, a new bundle will be constructed by combining the headers with the bundle's payload
+	// this is the bundle that will be sent to the peer.
+	// This allows the algorithm to modify the bundle's headers before it is sent.
+	//
+	// IMPORTANT: depending on the underlying implementation, any CanonicalBlock might hold a pointer to an ExtensionBlock.
+	// So you should NEVER modify existing blocks.
+	// Instead, use RemoveExtensionBlocks and AddExtensionBlock to remove and (re)add blocks
+	ModifyHeaders(descriptor *store.BundleDescriptor, headers *bpv7.PartialBundle, peer cla.ConvergenceSender) error
 
 	// NotifyPeerAppeared notifies the Algorithm about a new peer.
 	NotifyPeerAppeared(peer bpv7.EndpointID)
@@ -75,34 +101,21 @@ func GetAlgorithmSingleton() Algorithm {
 	return algorithmSingleton
 }
 
-// filterCLAs filters the nodes which already received a Bundle.
-// It returns a list of unused ConvergenceSenders.
-func filterCLAs(bundleDescriptor *store.BundleDescriptor, clas []cla.ConvergenceSender) (filtered []cla.ConvergenceSender) {
-	filtered = make([]cla.ConvergenceSender, 0, len(clas))
+func ShutdownAlgorithm() {
+	algorithmSingleton = nil
+}
 
-	sentEids, err := bundleDescriptor.GetKnownHolders()
-	if err != nil {
-		log.WithFields(log.Fields{
-			"bundle": bundleDescriptor,
-			"error":  err,
-		}).Debug("Error getting bundle's known holders")
-		return []cla.ConvergenceSender{}
-	}
-
-	for _, cs := range clas {
-		skip := false
-
-		for _, eid := range sentEids {
-			if cs.GetPeerEndpointID() == eid {
-				skip = true
-				break
-			}
-		}
-
-		if !skip {
-			filtered = append(filtered, cs)
+// uniquePeers filters a list of ConvergenceSenders for uniqueness.
+// Sometimes you may have multiple CLAs which connect ot the same peer, and you may or may not want to send a bundle across all parallel links.
+func uniquePeers(peers []cla.ConvergenceSender) []cla.ConvergenceSender {
+	endpoints := make(map[bpv7.EndpointID]bool)
+	unique := make([]cla.ConvergenceSender, 0, len(peers))
+	for _, sender := range peers {
+		_, present := endpoints[sender.GetPeerEndpointID()]
+		if !present {
+			endpoints[sender.GetPeerEndpointID()] = true
+			unique = append(unique, sender)
 		}
 	}
-
-	return
+	return unique
 }

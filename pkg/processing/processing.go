@@ -25,8 +25,22 @@ func SetOwnNodeID(nid bpv7.EndpointID) {
 }
 
 // forwardingAsync implements the bundle forwarding procedure described in RFC9171 section 5.4
-func forwardingAsync(bundleDescriptor *store.BundleDescriptor) {
+func forwardingAsync(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.Bundle) {
 	log.WithField("bundle", bundleDescriptor).Debug("Processing bundle")
+
+	// Whatever happens below, the bundle's constraints must be reset once this pass is over.
+	// Otherwise the bundle would remain in a "forwarding pending" state and would never be dispatched again.
+	// Resetting instead of removing the ForwardPending constraint alone also cleans up partial state,
+	// e.g. if an error occurred halfway through.
+	// Note: reassembly is not implemented yet, so no ReassemblyPending constraint can be lost here.
+	defer func() {
+		if err := bundleDescriptor.ResetConstraints(); err != nil {
+			log.WithFields(log.Fields{
+				"bundle": bundleDescriptor.ID(),
+				"error":  err,
+			}).Debug("Error resetting bundle constraints")
+		}
+	}()
 
 	// Step 1: add "Forward Pending", remove "Dispatch Pending"
 	err := bundleDescriptor.AddConstraint(store.ForwardPending)
@@ -48,23 +62,85 @@ func forwardingAsync(bundleDescriptor *store.BundleDescriptor) {
 
 	// Step 2: determine if contraindicated - whatever that means
 	// Step 2.1: Call routing algorithm(?)
-	forwardToPeers := routing.GetAlgorithmSingleton().SelectPeersForForwarding(bundleDescriptor)
-
-	// Step 3: if contraindicated, call `contraindicateBundle`, and return
-	if len(forwardToPeers) == 0 {
-		bundleContraindicated(bundleDescriptor)
+	knownHolders, err := bundleDescriptor.GetKnownHolders()
+	if err != nil {
+		log.WithFields(log.Fields{
+			"bundle": bundleDescriptor.ID(),
+			"error":  err,
+		}).Warn("Could not get bundle's known holders")
 		return
+	}
+
+	peers := cla.GetManagerSingleton().GetFilteredPeers(knownHolders)
+
+	// attempt direct delivery
+	peers = directDelivery(bundleDescriptor, bundle, peers)
+
+	// Ask routing algorithm if we should send to anyone else.
+	forwardToPeers := routing.GetAlgorithmSingleton().SelectPeersForForwarding(bundleDescriptor, peers)
+
+	// Step 3: if contraindicated, the deferred ResetConstraints will make the bundle dispatchable again
+	if len(forwardToPeers) == 0 {
+		return
+	}
+
+	// Steps 4-6 happen in separate function
+	forwardBundleToPeers(bundleDescriptor, bundle, forwardToPeers)
+}
+
+func BundleForwarding(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.Bundle) {
+	go forwardingAsync(bundleDescriptor, bundle)
+}
+
+// directDelivery forwards the bundle to all peers which are the bundle's destination.
+// It returns the peers which were not direct-delivered to, so that the processing pipeline
+// can forward the bundle to the remaining peers afterwards.
+// Note: peers which failed to receive the bundle are not part of the returned list either.
+// They are not added to the known holders, so the next dispatch will attempt direct delivery again.
+func directDelivery(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.Bundle, peers []cla.ConvergenceSender) []cla.ConvergenceSender {
+	metadata, err := bundleDescriptor.Metadata()
+	if err != nil {
+		log.WithFields(log.Fields{
+			"bundle": bundleDescriptor.ID(),
+			"error":  err,
+		}).Debug("Could not get bundle metadata")
+		return peers
+	}
+
+	deliveries := make([]cla.ConvergenceSender, 0, len(peers))
+	remaining := make([]cla.ConvergenceSender, 0, len(peers))
+
+	for _, peer := range peers {
+		if peer.GetPeerEndpointID() == metadata.Destination {
+			deliveries = append(deliveries, peer)
+		} else {
+			remaining = append(remaining, peer)
+		}
+	}
+
+	if len(deliveries) > 0 {
+		forwardBundleToPeers(bundleDescriptor, bundle, deliveries)
+	}
+
+	return remaining
+}
+
+func forwardBundleToPeers(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.Bundle, peers []cla.ConvergenceSender) {
+	var err error
+
+	// load bundle if necessary
+	if bundle == nil {
+		bundle, err = bundleDescriptor.Load()
+		if err != nil {
+			log.WithFields(log.Fields{
+				"bundle": bundleDescriptor,
+				"error":  err,
+			}).Error("Error loading bundle from disk")
+			return
+		}
 	}
 
 	// Step 4:
-	bundle, err := bundleDescriptor.Load()
-	if err != nil {
-		log.WithFields(log.Fields{
-			"bundle": bundleDescriptor,
-			"error":  err,
-		}).Error("Error loading bundle from disk")
-		return
-	}
 	// Step 4.1: remove previous node block
 	if prevNodeBlock, err := bundle.ExtensionBlockByType(bpv7.BlockTypePreviousNodeBlock); err == nil {
 		bundle.RemoveExtensionBlockByBlockNumber(prevNodeBlock.BlockNumber)
@@ -81,35 +157,11 @@ func forwardingAsync(bundleDescriptor *store.BundleDescriptor) {
 	// TODO: Step 4.3: update bundle age block
 	// Step 4.4: call CLAs for transmission
 	var wg sync.WaitGroup
-	wg.Add(len(forwardToPeers))
-	for _, peer := range forwardToPeers {
+	wg.Add(len(peers))
+	for _, peer := range peers {
 		go forwardBundleToPeer(bundleDescriptor, bundle, peer, &wg)
 	}
 	wg.Wait()
-
-	// Step 6: remove "Forward Pending"
-	err = bundleDescriptor.RemoveConstraint(store.ForwardPending)
-	if err != nil {
-		log.WithFields(log.Fields{
-			"bundle": bundleDescriptor,
-			"error":  err,
-		}).Error("Error removing constraint from bundle")
-	}
-}
-
-func BundleForwarding(bundleDescriptor *store.BundleDescriptor) {
-	go forwardingAsync(bundleDescriptor)
-}
-
-func bundleContraindicated(bundleDescriptor *store.BundleDescriptor) {
-	// TODO: is there anything else to do here?
-	err := bundleDescriptor.ResetConstraints()
-	if err != nil {
-		log.WithFields(log.Fields{
-			"bundle": bundleDescriptor,
-			"error":  err,
-		}).Error("Error resetting bundle constraints")
-	}
 }
 
 func forwardBundleToPeer(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.Bundle, peer cla.ConvergenceSender, wg *sync.WaitGroup) {
@@ -118,6 +170,21 @@ func forwardBundleToPeer(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.
 		"cla":    peer,
 	}).Info("Sending bundle to a CLA (ConvergenceSender)")
 	defer wg.Done()
+
+	// allow routing algorithm to modify bundle
+	// "extract" headers from bundle
+	bundleHeaders := bpv7.BundleHeaders(bundle)
+	err := routing.GetAlgorithmSingleton().ModifyHeaders(bundleDescriptor, bundleHeaders, peer)
+	if err != nil {
+		// if there was an error, we abort
+		log.WithFields(log.Fields{
+			"bundle": bundleDescriptor.ID(),
+			"peer":   peer.GetPeerEndpointID(),
+		})
+		return
+	}
+	// "reconstruct" bundle from modified headers
+	bundle = bpv7.BundleFromPartialBundle(bundleHeaders, bundle.PayloadBlock)
 
 	if err := peer.Send(bundle); err != nil {
 		log.WithFields(log.Fields{
@@ -143,12 +210,12 @@ func forwardBundleToPeer(bundleDescriptor *store.BundleDescriptor, bundle *bpv7.
 func DispatchPending() {
 	log.Debug("Dispatching bundles")
 
-	bndls := store.GetStoreSingleton().GetDispatchable()
+	bundles := store.GetStoreSingleton().GetDispatchable()
 
-	log.WithField("bundles", bndls).Debug("Bundles to dispatch")
+	log.WithField("bundles", bundles).Debug("Bundles to dispatch")
 
-	for _, bndl := range bndls {
-		BundleForwarding(bndl)
+	for _, bundle := range bundles {
+		BundleForwarding(bundle, nil)
 	}
 }
 

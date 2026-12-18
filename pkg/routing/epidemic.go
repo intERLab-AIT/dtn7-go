@@ -1,4 +1,4 @@
-// SPDX-FileCopyrightText: 2019, 2022 Markus Sommer
+// SPDX-FileCopyrightText: 2019, 2022, 2026 Markus Sommer
 // SPDX-FileCopyrightText: 2019, 2020 Alvar Penning
 //
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -25,38 +25,26 @@ func NewEpidemicRouting() *EpidemicRouting {
 	return &EpidemicRouting{}
 }
 
-// NotifyNewBundle tells the EpidemicRouting about new bundles.
-//
-// In our case, the PreviousNodeBlock will be inspected.
-func (er *EpidemicRouting) NotifyNewBundle(_ *store.BundleDescriptor) {}
+// NotifyNewBundle does nothing for this algorithm
+func (er *EpidemicRouting) NotifyNewBundle(_ *store.BundleDescriptor, _ *bpv7.Bundle) {}
 
-func (er *EpidemicRouting) SelectPeersForForwarding(bp *store.BundleDescriptor) (css []cla.ConvergenceSender) {
-	css = filterCLAs(bp, cla.GetManagerSingleton().GetSenders())
+// NotifyReceivedBundle does nothing for this algorithm
+func (er *EpidemicRouting) NotifyReceivedBundle(_ *store.BundleDescriptor, _ *bpv7.Bundle) {}
 
-	endpoints := make(map[bpv7.EndpointID]bool)
-	unique := make([]cla.ConvergenceSender, 0, len(css))
-	for _, sender := range css {
-		_, present := endpoints[sender.GetPeerEndpointID()]
-		if !present {
-			endpoints[sender.GetPeerEndpointID()] = true
-			unique = append(unique, sender)
-		}
-	}
+// NotifyReceivedAdministrativeRecord does nothing for this algorithm
+func (er *EpidemicRouting) NotifyReceivedAdministrativeRecord(_ *bpv7.Bundle) bool {
+	return true
+}
 
-	css = unique
+func (er *EpidemicRouting) SelectPeersForForwarding(_ *store.BundleDescriptor, peers []cla.ConvergenceSender) []cla.ConvergenceSender {
+	return peers
+}
 
-	log.WithFields(log.Fields{
-		"bundle":        bp,
-		"new receivers": css,
-	}).Debug("EpidemicRouting selected Convergence Senders for an outgoing bundle")
-
-	return
+// ModifyHeaders does nothing for this algorithm
+func (er *EpidemicRouting) ModifyHeaders(_ *store.BundleDescriptor, _ *bpv7.PartialBundle, _ cla.ConvergenceSender) error {
+	return nil
 }
 
 func (_ *EpidemicRouting) NotifyPeerAppeared(_ bpv7.EndpointID) {}
 
 func (_ *EpidemicRouting) NotifyPeerDisappeared(_ bpv7.EndpointID) {}
-
-func (_ *EpidemicRouting) String() string {
-	return "epidemic"
-}

@@ -106,6 +106,10 @@ func (ra *RestAgent) Name() string {
 	return fmt.Sprintf("RestAgent(%v)", ra.listenAddress)
 }
 
+func (ra *RestAgent) String() string {
+	return ra.Name()
+}
+
 func (ra *RestAgent) Start() error {
 	httpServer := &http.Server{
 		Addr:              ra.listenAddress,
@@ -127,9 +131,13 @@ func (ra *RestAgent) GC() {
 	ra.mailboxes.GC()
 }
 
-// Deliver checks incoming BundleMessages and puts them in a mailbox.
-func (ra *RestAgent) Deliver(bundleDescriptor *store.BundleDescriptor) error {
+// DeliverBundle checks incoming BundleMessages and puts them in a mailbox.
+func (ra *RestAgent) DeliverBundle(bundleDescriptor *store.BundleDescriptor) error {
 	return ra.mailboxes.Deliver(bundleDescriptor)
+}
+
+func (ra *RestAgent) DeliverAdminRecord(_ *bpv7.Bundle) bool {
+	return true
 }
 
 // randomUuid to be used for authentication. UUID not compliant with RFC 4122.

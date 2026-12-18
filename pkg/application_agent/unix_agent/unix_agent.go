@@ -48,12 +48,20 @@ func (agent *UNIXAgent) Name() string {
 	return fmt.Sprintf("UNIXAgent(%v)", agent.listenAddress)
 }
 
+func (agent *UNIXAgent) String() string {
+	return agent.Name()
+}
+
 func (agent *UNIXAgent) Endpoints() []bpv7.EndpointID {
 	return agent.mailboxes.RegisteredIDs()
 }
 
-func (agent *UNIXAgent) Deliver(bundleDescriptor *store.BundleDescriptor) error {
+func (agent *UNIXAgent) DeliverBundle(bundleDescriptor *store.BundleDescriptor) error {
 	return agent.mailboxes.Deliver(bundleDescriptor)
+}
+
+func (agent *UNIXAgent) DeliverAdminRecord(_ *bpv7.Bundle) bool {
+	return true
 }
 
 func (agent *UNIXAgent) Start() error {

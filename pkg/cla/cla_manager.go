@@ -317,3 +317,32 @@ func (manager *Manager) RegisterListener(listener ConvergenceListener) error {
 
 	return nil
 }
+
+// GetFilteredPeers returns a slice of ConvergenceSenders which connect to nodes that are not in the given
+// list of EndpointIDs, i.e. nodes that are not known to already hold the bundle.
+func (manager *Manager) GetFilteredPeers(knownHolders []bpv7.EndpointID) []ConvergenceSender {
+	return filterPeers(knownHolders, manager.GetSenders())
+}
+
+// filterPeers filters out nodes which are contained in knownHolders, i.e. nodes which already received a Bundle.
+// It returns a list of unused ConvergenceSenders.
+func filterPeers(knownHolders []bpv7.EndpointID, clas []ConvergenceSender) (filtered []ConvergenceSender) {
+	filtered = make([]ConvergenceSender, 0, len(clas))
+
+	for _, cs := range clas {
+		skip := false
+
+		for _, eid := range knownHolders {
+			if cs.GetPeerEndpointID() == eid {
+				skip = true
+				break
+			}
+		}
+
+		if !skip {
+			filtered = append(filtered, cs)
+		}
+	}
+
+	return
+}

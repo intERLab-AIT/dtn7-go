@@ -3,52 +3,42 @@ package application_agent
 import (
 	"errors"
 	"fmt"
-	"math/rand"
-	"os"
 	"reflect"
 	"testing"
 
+	"github.com/google/go-cmp/cmp"
 	log "github.com/sirupsen/logrus"
 	"pgregory.net/rapid"
 
+	"github.com/dtn7/dtn7-go/internal/testhelpers"
 	"github.com/dtn7/dtn7-go/pkg/bpv7"
 	"github.com/dtn7/dtn7-go/pkg/store"
 )
 
-const mailboxTestFolderFormat = "/tmp/dtn7-go-tests/mailbox-tests/%v"
-
-func initMailboxTest(t *testing.T) (string, *Mailbox) {
+func initMailboxTest(t *testing.T) *Mailbox {
 	log.SetLevel(log.ErrorLevel)
-	instanceID := fmt.Sprintf("%v%v", rand.Uint64(), rand.Uint64())
 	nodeID, _ := bpv7.NewEndpointID("dtn://test/")
 
-	err := store.InitialiseStore(nodeID, fmt.Sprintf(mailboxTestFolderFormat, instanceID), store.Config{})
+	err := store.InitialiseStore(nodeID, t.TempDir(), store.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	mailbox := NewMailbox()
-
-	return instanceID, mailbox
+	return NewMailbox()
 }
 
-func cleanupMailboxTest(t *testing.T, instanceID string) {
-	err := store.ShutdownStore()
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = os.RemoveAll(fmt.Sprintf(mailboxTestFolderFormat, instanceID))
-	if err != nil {
+func cleanupMailboxTest(t *testing.T) {
+	if err := store.ShutdownStore(); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestMailbox_Deliver(t *testing.T) {
 	rapid.Check(t, func(tr *rapid.T) {
-		instanceID, mailbox := initMailboxTest(t)
-		defer cleanupMailboxTest(t, instanceID)
+		mailbox := initMailboxTest(t)
+		defer cleanupMailboxTest(t)
 
-		bndl := bpv7.GenerateRandomizedBundle(tr, 0)
+		bndl := testhelpers.RandomBundle.Draw(tr, "bundle")
 
 		bdesc, err := store.GetStoreSingleton().InsertBundle(bndl)
 		if err != nil {
@@ -72,52 +62,50 @@ func TestMailbox_Deliver(t *testing.T) {
 
 func TestMailbox_Get(t *testing.T) {
 	rapid.Check(t, func(tr *rapid.T) {
-		instanceID, mailbox := initMailboxTest(t)
-		defer cleanupMailboxTest(t, instanceID)
+		mailbox := initMailboxTest(t)
+		defer cleanupMailboxTest(t)
 
-		nBundles := rapid.Uint8Min(1).Draw(tr, "Drawing number of test bundles")
-		for i := range nBundles {
-			bndl := bpv7.GenerateRandomizedBundle(tr, i)
+		bundle := testhelpers.RandomBundle.Draw(tr, fmt.Sprintf("bundle"))
 
-			bdesc, err := store.GetStoreSingleton().InsertBundle(bndl)
-			if err != nil {
-				tr.Fatal(err)
-			}
-			err = mailbox.Deliver(bdesc)
-			if err != nil {
-				tr.Fatal(errors.Unwrap(err))
-			}
-
-			retrieved, err := mailbox.Get(bndl.ID(), false)
-			if err != nil {
-				tr.Fatal(errors.Unwrap(err))
-			}
-
-			if !reflect.DeepEqual(*bndl, *retrieved) {
-				tr.Fatal("Retrieved bundle was not the same")
-			}
-
-			if _, ok := mailbox.messages[bndl.ID()]; !ok {
-				tr.Fatal("Bundle erroneously removed")
-			}
-
-			if !mailbox.messages[bndl.ID()] {
-				tr.Fatal("Retrieved bundle not marked as retrieved")
-			}
-
-			_, err = mailbox.Get(bndl.ID(), true)
-
-			if _, ok := mailbox.messages[bndl.ID()]; ok {
-				tr.Fatal("Bundle should have been removed")
-			}
+		descriptor, err := store.GetStoreSingleton().InsertBundle(bundle)
+		if err != nil {
+			tr.Fatal(err)
 		}
+		err = mailbox.Deliver(descriptor)
+		if err != nil {
+			tr.Fatal(errors.Unwrap(err))
+		}
+
+		retrieved, err := mailbox.Get(bundle.ID(), false)
+		if err != nil {
+			tr.Fatal(errors.Unwrap(err))
+		}
+
+		if diff := cmp.Diff(*bundle, *retrieved); diff != "" {
+			tr.Fatalf("Retrieved bundle was not the same: %v", diff)
+		}
+
+		if _, ok := mailbox.messages[bundle.ID()]; !ok {
+			tr.Fatal("Bundle erroneously removed")
+		}
+
+		if !mailbox.messages[bundle.ID()] {
+			tr.Fatal("Retrieved bundle not marked as retrieved")
+		}
+
+		_, err = mailbox.Get(bundle.ID(), true)
+
+		if _, ok := mailbox.messages[bundle.ID()]; ok {
+			tr.Fatal("Bundle should have been removed")
+		}
+
 	})
 }
 
 func TestMailbox_All(t *testing.T) {
 	rapid.Check(t, func(tr *rapid.T) {
-		instanceID, mailbox := initMailboxTest(t)
-		defer cleanupMailboxTest(t, instanceID)
+		mailbox := initMailboxTest(t)
+		defer cleanupMailboxTest(t)
 
 		nBundles := rapid.Uint8Min(1).Draw(tr, "Drawing number of test bundles")
 		bundles := make([]*bpv7.Bundle, 0, nBundles)
@@ -125,7 +113,7 @@ func TestMailbox_All(t *testing.T) {
 		bundleMap := make(map[bpv7.BundleID]*bpv7.Bundle, nBundles)
 
 		for i := range nBundles {
-			bndl := bpv7.GenerateRandomizedBundle(tr, i)
+			bndl := testhelpers.RandomBundle.Draw(tr, fmt.Sprintf("bundle %d", i))
 			if _, ok := bundleMap[bndl.ID()]; !ok {
 				bundles = append(bundles, bndl)
 				bundleMap[bndl.ID()] = bndl
@@ -149,7 +137,7 @@ func TestMailbox_All(t *testing.T) {
 
 		list := mailbox.List()
 		if len(setA) != len(list) {
-			tr.Fatalf("List returned wrond number of ids, expected: %v, got: %v", len(setA), len(list))
+			tr.Fatalf("List returned wrong number of ids, expected: %v, got: %v", len(setA), len(list))
 		}
 
 		get, err := mailbox.GetAll(true)
@@ -160,7 +148,7 @@ func TestMailbox_All(t *testing.T) {
 
 		list = mailbox.List()
 		if len(list) > 0 {
-			tr.Fatalf("List should retrun empty slice, returned %v", list)
+			tr.Fatalf("List should return empty slice, returned %v", list)
 		}
 
 		for _, bndl := range setB {
@@ -172,7 +160,7 @@ func TestMailbox_All(t *testing.T) {
 
 		list = mailbox.List()
 		if len(setB) != len(list) {
-			tr.Fatalf("List returned wrond number of ids, expected: %v, got: %v", len(setB), len(list))
+			tr.Fatalf("List returned wrong number of ids, expected: %v, got: %v", len(setB), len(list))
 		}
 
 		get, err = mailbox.GetAll(false)
@@ -183,7 +171,7 @@ func TestMailbox_All(t *testing.T) {
 
 		list = mailbox.List()
 		if len(setB) != len(list) {
-			tr.Fatalf("List returned wrond number of ids, expected: %v, got: %v", len(setB), len(list))
+			tr.Fatalf("List returned wrong number of ids, expected: %v, got: %v", len(setB), len(list))
 		}
 	})
 }

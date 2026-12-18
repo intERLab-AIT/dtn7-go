@@ -249,6 +249,19 @@ func (bst *BundleStore) loadEntireBundle(filename string) (*bpv7.Bundle, error) 
 	return bundle, nil
 }
 
+func (bst *BundleStore) loadPartialBundle(filename string, wantedBlocks []bpv7.BlockType) (*bpv7.PartialBundle, error) {
+	path := filepath.Join(bst.bundleDirectory, filename)
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer closeWithError(f)
+
+	extensionBlocks, err := bpv7.ParsePartialBundle(f, wantedBlocks)
+
+	return extensionBlocks, err
+}
+
 // insertNewBundleUnsafe stores a new bundle on disk and creates a new BundleDescriptor
 // This method is NOT threadsafe - you must have locked the stateMutex BEFORE calling this.
 func (bst *BundleStore) insertNewBundleUnsafe(bundle *bpv7.Bundle) (*BundleDescriptor, error) {
@@ -262,9 +275,22 @@ func (bst *BundleStore) insertNewBundleUnsafe(bundle *bpv7.Bundle) (*BundleDescr
 		Destination:            bundle.PrimaryBlock.Destination,
 		ReportTo:               bundle.PrimaryBlock.ReportTo,
 		IsAdministrativeRecord: bundle.IsAdministrativeRecord(),
+		MiscellaneousData:      make(map[string]interface{}),
 		KnownHolders:           []bpv7.EndpointID{bst.nodeID},
 		Expires:                bundle.PrimaryBlock.CreationTimestamp.DtnTime().Time().Add(lifetimeDuration),
 		SerialisedFileName:     serialisedFileName,
+	}
+
+	if metadata.IsAdministrativeRecord {
+		record, err := bundle.AdministrativeRecord()
+		if err != nil {
+			log.WithFields(log.Fields{
+				"bundle": metadata.ID.String(),
+				"error":  err,
+			}).Error("Unable to read administrative record")
+		} else {
+			metadata.AdministrativeRecordType = record.RecordType()
+		}
 	}
 
 	if previousNodeBlock, err := bundle.ExtensionBlockByType(bpv7.BlockTypePreviousNodeBlock); err == nil {

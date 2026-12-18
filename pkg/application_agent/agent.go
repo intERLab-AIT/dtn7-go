@@ -8,11 +8,15 @@
 package application_agent
 
 import (
+	"fmt"
+
 	"github.com/dtn7/dtn7-go/pkg/bpv7"
 	"github.com/dtn7/dtn7-go/pkg/store"
 )
 
 type ApplicationAgent interface {
+	fmt.Stringer
+
 	// Name is some string which uniquely identifies an agent.
 	// Should include the agent type, as well as relevant config data (such as addresses that are listened on)
 	Name() string
@@ -20,8 +24,12 @@ type ApplicationAgent interface {
 	// Endpoints returns the EndpointIDs that have been registered with this ApplicationAgent.
 	Endpoints() []bpv7.EndpointID
 
-	// Deliver delivers the bundle to  this Agent's mailboxes
-	Deliver(bundleDescriptor *store.BundleDescriptor) error
+	// DeliverBundle delivers the bundle to this Agent's mailboxes
+	DeliverBundle(bundleDescriptor *store.BundleDescriptor) error
+
+	// DeliverAdminRecord delivers AdministrativeRecord to this agent
+	// The return value "retain" tells the processing pipeline whether the bundle should be saved to disk, or dropped after processing
+	DeliverAdminRecord(bundle *bpv7.Bundle) (retain bool)
 
 	Start() error
 
